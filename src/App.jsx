@@ -21,12 +21,21 @@ import {
   Trash2,
   AlertTriangle,
   Download,
+  Cloud,
+  CloudOff,
+  Loader2,
+  RefreshCw,
 } from "lucide-react";
 
 // LocalStorage key
 const STORAGE_KEY = "timeline-ai4code-events";
 
-// Helper to save to localStorage
+// JSONBin.io configuration
+// Set these in your .env file or replace with your values
+const JSONBIN_API_KEY = import.meta.env.VITE_JSONBIN_API_KEY || "";
+const JSONBIN_BIN_ID = import.meta.env.VITE_JSONBIN_BIN_ID || "";
+
+// Helper to save to localStorage (used as cache)
 const saveToLocalStorage = (events) => {
   try {
     const eventsToSave = events.map(({ icon, ...rest }) => rest);
@@ -47,6 +56,62 @@ const loadFromLocalStorage = () => {
     console.error("Failed to load from localStorage:", e);
   }
   return null;
+};
+
+// JSONBin.io API helpers
+const saveToJsonBin = async (events) => {
+  if (!JSONBIN_API_KEY || !JSONBIN_BIN_ID) {
+    console.warn("JSONBin not configured, using localStorage only");
+    return false;
+  }
+
+  try {
+    const eventsToSave = events.map(({ icon, ...rest }) => rest);
+    const response = await fetch(`https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}`, {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Master-Key": JSONBIN_API_KEY,
+      },
+      body: JSON.stringify({ events: eventsToSave, updatedAt: new Date().toISOString() }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`JSONBin save failed: ${response.status}`);
+    }
+
+    console.log("Saved to JSONBin successfully");
+    return true;
+  } catch (e) {
+    console.error("Failed to save to JSONBin:", e);
+    return false;
+  }
+};
+
+const loadFromJsonBin = async () => {
+  if (!JSONBIN_API_KEY || !JSONBIN_BIN_ID) {
+    console.warn("JSONBin not configured, using localStorage only");
+    return null;
+  }
+
+  try {
+    const response = await fetch(`https://api.jsonbin.io/v3/b/${JSONBIN_BIN_ID}/latest`, {
+      headers: {
+        "X-Master-Key": JSONBIN_API_KEY,
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`JSONBin load failed: ${response.status}`);
+    }
+
+    const data = await response.json();
+    console.log("Loaded from JSONBin successfully");
+    return data.record?.events || null;
+  } catch (e) {
+    console.error("Failed to load from JSONBin:", e);
+    return null;
+  }
 };
 
 // Icon mapping for restoring icons after loading from localStorage
@@ -1119,7 +1184,52 @@ const CreateEventModal = ({ isOpen, onClose, onCreate }) => {
   );
 };
 
-const VisualTimeline = ({ events, selectedEventId, onSelectEvent, onOpenDetails, onUpdateEvent, onDeleteEvent, onCreateEvent }) => {
+const SyncStatusIndicator = ({ status, isConfigured }) => {
+  if (!isConfigured) {
+    return (
+      <div className="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700">
+        <CloudOff className="h-3.5 w-3.5" />
+        Mode local uniquement
+      </div>
+    );
+  }
+
+  if (status === "syncing") {
+    return (
+      <div className="inline-flex items-center gap-2 rounded-full border border-blue-200 bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-700">
+        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+        Synchronisation...
+      </div>
+    );
+  }
+
+  if (status === "synced") {
+    return (
+      <div className="inline-flex items-center gap-2 rounded-full border border-green-200 bg-green-50 px-3 py-1.5 text-xs font-medium text-green-700">
+        <Cloud className="h-3.5 w-3.5" />
+        Synchronisé
+      </div>
+    );
+  }
+
+  if (status === "error") {
+    return (
+      <div className="inline-flex items-center gap-2 rounded-full border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-medium text-red-700">
+        <CloudOff className="h-3.5 w-3.5" />
+        Erreur de sync
+      </div>
+    );
+  }
+
+  return (
+    <div className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-3 py-1.5 text-xs font-medium text-zinc-600">
+      <Cloud className="h-3.5 w-3.5" />
+      En ligne
+    </div>
+  );
+};
+
+const VisualTimeline = ({ events, selectedEventId, onSelectEvent, onOpenDetails, onUpdateEvent, onDeleteEvent, onCreateEvent, syncStatus, isLoading, onRefresh }) => {
   const [filters, setFilters] = useState(() =>
     lanes.reduce((acc, l) => {
       acc[l.type] = true;
@@ -1254,9 +1364,22 @@ const VisualTimeline = ({ events, selectedEventId, onSelectEvent, onOpenDetails,
       {/* Header */}
       <div className="flex items-start justify-between gap-6">
         <div>
-          <div className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-700 shadow-sm">
-            <span className="inline-flex h-2 w-2 rounded-full bg-zinc-900" />
-            Timeline d'exécution
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded-full border border-zinc-200 bg-white px-3 py-1 text-xs font-semibold text-zinc-700 shadow-sm">
+              <span className="inline-flex h-2 w-2 rounded-full bg-zinc-900" />
+              Timeline d'exécution
+            </div>
+            <SyncStatusIndicator status={syncStatus} isConfigured={!!JSONBIN_API_KEY && !!JSONBIN_BIN_ID} />
+            {JSONBIN_API_KEY && JSONBIN_BIN_ID && (
+              <button
+                onClick={onRefresh}
+                disabled={isLoading || syncStatus === "syncing"}
+                className="inline-flex items-center gap-1.5 rounded-full border border-zinc-200 bg-white px-2.5 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 disabled:cursor-not-allowed transition"
+                title="Recharger depuis le cloud"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
+              </button>
+            )}
           </div>
           <h1 className="mt-3 text-3xl md:text-4xl font-semibold tracking-tight">
             Programme AI4Code - Growth
@@ -1802,7 +1925,7 @@ const VisualTimeline = ({ events, selectedEventId, onSelectEvent, onOpenDetails,
   );
 };
 
-const ScheduleLanding = ({ events, selectedEventId, onSelectEvent, onOpenDetails, onUpdateEvent, onDeleteEvent, onCreateEvent }) => {
+const ScheduleLanding = ({ events, selectedEventId, onSelectEvent, onOpenDetails, onUpdateEvent, onDeleteEvent, onCreateEvent, syncStatus, isLoading, onRefresh }) => {
   return (
     <VisualTimeline
       events={events}
@@ -1812,12 +1935,16 @@ const ScheduleLanding = ({ events, selectedEventId, onSelectEvent, onOpenDetails
       onUpdateEvent={onUpdateEvent}
       onDeleteEvent={onDeleteEvent}
       onCreateEvent={onCreateEvent}
+      syncStatus={syncStatus}
+      isLoading={isLoading}
+      onRefresh={onRefresh}
     />
   );
 };
 
 export default function TimelineIA4CodeM6() {
   const [events, setEvents] = useState(() => {
+    // Start with localStorage data while we load from JSONBin
     const saved = loadFromLocalStorage();
     if (saved) {
       return addIconsToEvents(saved);
@@ -1829,6 +1956,9 @@ export default function TimelineIA4CodeM6() {
   const [view, setView] = useState("timeline");
   const [mode, setMode] = useState("landing");
   const [selectedId, setSelectedId] = useState("kickoff");
+  const [isLoading, setIsLoading] = useState(true);
+  const [isSaving, setIsSaving] = useState(false);
+  const [syncStatus, setSyncStatus] = useState("idle"); // idle, syncing, synced, error
 
   const progress = useMemo(() => {
     const weights = { done: 1, "in-progress": 0.5, now: 0, planned: 0 };
@@ -1837,13 +1967,44 @@ export default function TimelineIA4CodeM6() {
     return Math.round((score / total) * 100);
   }, []);
 
+  // Load from JSONBin on mount
+  useEffect(() => {
+    const loadData = async () => {
+      setIsLoading(true);
+      const jsonBinData = await loadFromJsonBin();
+      if (jsonBinData) {
+        setEvents(addIconsToEvents(jsonBinData));
+        saveToLocalStorage(jsonBinData); // Update local cache
+      }
+      setIsLoading(false);
+    };
+    loadData();
+  }, []);
+
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: "instant" });
   }, [mode, view]);
 
+  // Save to both localStorage and JSONBin (debounced)
   useEffect(() => {
     saveToLocalStorage(events);
-  }, [events]);
+
+    // Debounce JSONBin saves to avoid rate limiting
+    const timeoutId = setTimeout(async () => {
+      if (!isLoading) {
+        setIsSaving(true);
+        setSyncStatus("syncing");
+        const success = await saveToJsonBin(events);
+        setSyncStatus(success ? "synced" : "error");
+        setIsSaving(false);
+
+        // Reset status after 3 seconds
+        setTimeout(() => setSyncStatus("idle"), 3000);
+      }
+    }, 1500); // Wait 1.5s after last change before saving
+
+    return () => clearTimeout(timeoutId);
+  }, [events, isLoading]);
 
   const handleUpdateEvent = useCallback((updatedEvent) => {
     setEvents((prev) =>
@@ -1861,6 +2022,21 @@ export default function TimelineIA4CodeM6() {
       icon: iconMap[newEvent.iconName] || Network,
     };
     setEvents((prev) => [...prev, eventWithIcon]);
+  }, []);
+
+  const handleRefresh = useCallback(async () => {
+    setIsLoading(true);
+    setSyncStatus("syncing");
+    const jsonBinData = await loadFromJsonBin();
+    if (jsonBinData) {
+      setEvents(addIconsToEvents(jsonBinData));
+      saveToLocalStorage(jsonBinData);
+      setSyncStatus("synced");
+    } else {
+      setSyncStatus("error");
+    }
+    setIsLoading(false);
+    setTimeout(() => setSyncStatus("idle"), 3000);
   }, []);
 
   const backToLanding = () => setMode("landing");
@@ -1884,6 +2060,9 @@ export default function TimelineIA4CodeM6() {
             onUpdateEvent={handleUpdateEvent}
             onDeleteEvent={handleDeleteEvent}
             onCreateEvent={handleCreateEvent}
+            syncStatus={syncStatus}
+            isLoading={isLoading}
+            onRefresh={handleRefresh}
           />
         ) : (
           <>
